@@ -2,10 +2,10 @@
 
 Runs the benchmark and calls the search APIs. No grading code lives here.
 
-- `cli.py` — Command-line runner behind `finsearch` (`vendors`, `run`, `rejudge`, `summary`, `live-collect`, `live-grade`, `live-filings`).
+- `cli.py` — Command-line runner behind `finsearch` (`vendors`, `run`, `rejudge`, `summary`, `grade`, `majority`, `tiers`, `latency`, `live-collect`, `live-grade`, `live-filings`).
 - `config.py` — Models, search and fetch limits, model prices, and run defaults.
 - `questions.py` — Loads questions from Hugging Face, a local folder, or one file.
-- `agent.py` — Runs the agent loop: the model searches until it answers or runs out of searches.
+- `agent.py` — Runs the agent loop: the model searches until it answers or runs out of searches. Also runs the two model baselines, which take the place of a search API in `--vendors`: `no_search` (the model answers from what it knows) and `openai_web_search` (the model uses OpenAI's own web search, within the same search budget, in one call).
 - `agent_prompt.txt` — Instructions the agent sees.
 - `model_client.py` — Connects to the agent's model.
 - `runner.py` — Sends one untimed warm-up search to each tool, then runs every question with every tool, sends each answer to the judge, and saves results under `runs/`.

@@ -22,6 +22,33 @@ from .search_api import VendorCall
 
 SYSTEM_PROMPT = (Path(__file__).parent / "agent_prompt.txt").read_text().rstrip("\n")
 
+# Model baselines, shown under the board: they say how much a search API adds over the model alone and over the
+# model's own search. Neither is a search API (harness/adapters has no entry for them).
+#   no_search          the same agent and model with no search and no fetch: the model answers from what it knows.
+#   openai_web_search  the same model, prompt and search budget with OpenAI's own web_search tool in place of a search
+#                      API. The model writes its own queries and OpenAI runs them inside one Responses call
+#                      (max_tool_calls = the class budget), so there is no per-search latency. Needs the OpenAI API
+#                      itself (api.openai.com): an OpenAI-compatible endpoint may not run web_search on the live web.
+#                      Cost: $10 per 1,000 web_search calls plus the tokens, the search content included
+#                      (https://developers.openai.com/api/docs/pricing, 2026-12-01).
+NO_SEARCH = "no_search"
+OPENAI_WEB_SEARCH = "openai_web_search"
+BASELINES = (NO_SEARCH, OPENAI_WEB_SEARCH)
+NATIVE_USD_PER_SEARCH = 10 / 1000
+NO_SEARCH_PROMPT = """Today's date is {today}.
+
+You are a financial research assistant. No search or page tools are available in this run: answer from what you already know.
+
+When you have the answer, reply with:
+Answer: <the direct answer, with every figure, unit and date the question asks for>
+Sources: <the sources you would cite, or "none">
+
+Give one value for each part the question asks for.
+Answer for the exact entity, period and measure asked.
+Give figures at the precision you know them; don't round them.
+
+Give your best answer for every part; if you are unsure of a figure, say so."""
+
 WEB_SEARCH_TOOL = {
     "type": "function",
     "name": "web_search",
@@ -217,6 +244,18 @@ def _final_text(text: str) -> str:
     return text
 
 
+def web_searches(row: dict[str, Any]) -> int:
+    """Native search's web searches. The model also sends arithmetic through the search tool ("calculator: 13.75/20.11*100");
+    those calls are kept in searches but are not web searches and don't count toward the budget."""
+    return sum(1 for s in row.get("searches") or [] if not str(s.get("query") or "").lstrip().lower().startswith("calculator:"))
+
+
+def over_search_budget(row: dict[str, Any]) -> bool:
+    """Native search runs its searches inside OpenAI's call, so the budget can't be enforced call by call and the model
+    sometimes runs one web search more. Recorded (over_budget on the row) and reported; the answer is graded as is."""
+    return row.get("vendor") == OPENAI_WEB_SEARCH and web_searches(row) > (row.get("max_searches") or 0)
+
+
 def _create_with_backoff(client: Any, max_wait_s: float = 600, wait: list[float] | None = None, **kwargs: Any) -> Any:
     """responses.create, retrying 429s and transient server errors with exponential backoff (up to ~10 min)."""
     delay, waited = 5.0, 0.0
@@ -247,15 +286,24 @@ def run_agent(
     today: str | None = None,
     effort: str,
 ) -> RunResult:
+    """vendor: a search API key, or a model baseline (BASELINES)."""
     run = RunResult(question_id, vendor, config, max_searches, max_fetches, model)
     fetch_clause = f" and up to {max_fetches} web_fetch call(s)" if max_fetches else " (no page fetching)"
-    system = SYSTEM_PROMPT.format(today=today or date.today().isoformat(), max_searches=max_searches, fetch_clause=fetch_clause)
+    if vendor == NO_SEARCH:
+        system = NO_SEARCH_PROMPT.format(today=today or date.today().isoformat())
+    else:
+        system = SYSTEM_PROMPT.format(today=today or date.today().isoformat(), max_searches=max_searches, fetch_clause=fetch_clause)
     conversation: list[dict[str, Any]] = [
         {"role": "system", "content": system},
         {"role": "user", "content": question},
     ]
-    search_tool = OBJECTIVE_SEARCH_TOOL if adapters.get(vendor).objective_search else WEB_SEARCH_TOOL
-    tools = [search_tool] + ([WEB_FETCH_TOOL] if max_fetches else [])
+    if vendor == OPENAI_WEB_SEARCH:
+        return _run_native(run, client, conversation, effort)
+    if vendor == NO_SEARCH:
+        tools = []
+    else:
+        search_tool = OBJECTIVE_SEARCH_TOOL if adapters.get(vendor).objective_search else WEB_SEARCH_TOOL
+        tools = [search_tool] + ([WEB_FETCH_TOOL] if max_fetches else [])
     seen_urls: set[str] = set()
     started = time.perf_counter()
 
@@ -362,5 +410,59 @@ def run_agent(
     else:
         run.notes.append("hit the safety turn cap without a final answer")
 
+    run.elapsed_ms = int((time.perf_counter() - started) * 1000)
+    return run
+
+
+def _run_native(run: RunResult, client: Any, conversation: list[dict[str, Any]], effort: str) -> RunResult:
+    """One Responses call with OpenAI's hosted web_search, capped at the class's search budget."""
+    started = time.perf_counter()
+    waits: list[float] = []
+    response = _create_with_backoff(
+        client,
+        wait=waits,
+        model=run.model,
+        reasoning={"effort": effort},
+        tools=[{"type": "web_search"}],
+        max_tool_calls=run.max_searches,
+        parallel_tool_calls=False,   # with parallel calls the model can go past max_tool_calls
+        input=conversation,
+        max_output_tokens=64_000,
+        store=False,
+        include=["web_search_call.action.sources"],
+    )
+    waited_ms = int(sum(waits) * 1000)
+    llm_ms = int((time.perf_counter() - started) * 1000) - waited_ms
+    run.llm_ms, run.model_wait_ms, run.wall_ms, run.turns = llm_ms, waited_ms, llm_ms, 1
+    run.turn_llm_ms.append(llm_ms)
+    if served := _get(response, "model"):
+        run.served_model.append(served)
+    usage = _get(response, "usage")
+    if usage is not None:
+        details, in_details = _get(usage, "output_tokens_details"), _get(usage, "input_tokens_details")
+        run.input_tokens = int(_get(usage, "input_tokens", 0) or 0)
+        run.output_tokens = int(_get(usage, "output_tokens", 0) or 0)
+        run.reasoning_tokens = int(_get(details, "reasoning_tokens", 0) or 0) if details is not None else 0
+        run.cached_input_tokens = int(_get(in_details, "cached_tokens", 0) or 0) if in_details is not None else 0
+        run.turn_usage.append({"input": run.input_tokens, "cached_input": run.cached_input_tokens,
+                               "output": run.output_tokens, "reasoning": run.reasoning_tokens})
+    for item in _get(response, "output") or []:
+        if _get(item, "type") != "web_search_call":
+            continue
+        action = _get(item, "action") or {}
+        kind = _get(action, "type") or "search"
+        if kind != "search":   # open_page / find_in_page: counted in the tool cap, recorded, not billed as a search
+            run.notes.append(f"native {kind}: {_get(action, 'url') or ''}".strip())
+            continue
+        sources = [{"url": _get(x, "url"), "title": _get(x, "title") or "", "snippet": ""}
+                   for x in (_get(action, "sources") or []) if str(_get(x, "url") or "").startswith("http")]
+        ok = _get(item, "status") in (None, "completed")
+        run.searches.append(SearchRecord(
+            len(run.searches) + 1, str(_get(action, "query") or ""), "ok" if ok else str(_get(item, "status")),
+            0, NATIVE_USD_PER_SEARCH, sources, None if ok else f"web_search_call {_get(item, 'status')}"))
+    run.answer = _final_text(_get(response, "output_text") or "")
+    run.finished = bool(run.answer)
+    if not run.finished:
+        run.notes.append(f"no final answer (status {_get(response, 'status')})")
     run.elapsed_ms = int((time.perf_counter() - started) * 1000)
     return run

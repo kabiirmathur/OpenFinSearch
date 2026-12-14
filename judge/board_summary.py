@@ -92,7 +92,8 @@ def compute_summary(rows: list[dict]) -> dict:
             "usage": usage_summary(rows), "n_rows": len(rows),
             "n_graded": len(graded), "judge_errors": sum(1 for r in rows if r.get("judge_error")),
             "vendor_errors": sum(1 for r in rows if answer_error_class(r)),
-            "left_out_ours": sum(1 for r in rows if answer_error_class(r) in OURS)}
+            "left_out_ours": sum(1 for r in rows if answer_error_class(r) in OURS),
+            "over_budget": sum(1 for r in rows if r.get("over_budget"))}
 
 
 def _correct(r: dict) -> bool:
@@ -196,6 +197,10 @@ def write_summary(out_dir: Path) -> Path:
                   f"re-grade with `finsearch rejudge`): {s['judge_errors']}; answers whose every search failed: "
                   f"{s['vendor_errors']}, of which {s['left_out_ours']} on our side (left out of accuracy) and the "
                   f"rest the vendor's (counted wrong); re-run them with `--resume <dir> --retry-vendor-errors`"]
+    if s["over_budget"]:
+        lines += ["", f"Native search (openai_web_search) went past its search budget on {s['over_budget']} answers; "
+                      "OpenAI runs the searches inside one call, so the cap can't be enforced call by call. "
+                      "They are graded as is (over_budget on the row)."]
     path = out_dir / "summary.md"
     path.write_text("\n".join(lines) + "\n")
     (out_dir / "summary.json").write_text(json.dumps(
