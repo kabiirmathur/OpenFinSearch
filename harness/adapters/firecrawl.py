@@ -3,7 +3,9 @@
 Search setup (agreed with Firecrawl on 11 Dec 2026, the same on historical, multi-hop and live lookup):
 `/v2/search` with `query`, `limit` and `enrichment: true`; no `scrapeOptions`; `highlights` left at Firecrawl's
 default (on). Enterprise and ZDR keys default enrichment to off, so the adapter sends it explicitly. The extra
-results Firecrawl returns in `data.additionalResults` are handed to the agent after the web results.
+results Firecrawl returns in `data.additionalResults` are handed to the agent ahead of the web results, as tako.py
+does with its data cards, and are not deduplicated against them (Firecrawl review, 15 Dec 2026: a structured result
+that shares a URL with a web hit carries different content).
 """
 
 from __future__ import annotations
@@ -37,7 +39,7 @@ class Firecrawl(Adapter):
                       for i in rows or [] if isinstance(i, dict)], max_results)
         if not self.enrichment or not isinstance(data, dict):
             return web
-        return web + additional_hits(data.get("additionalResults"), {h["url"] for h in web})
+        return additional_hits(data.get("additionalResults")) + web
 
     def fetch_request(self, url, objective, max_chars):
         return HttpRequest("POST", "https://api.firecrawl.dev/v2/scrape",
@@ -50,21 +52,17 @@ class Firecrawl(Adapter):
         return item.get("markdown") or "", meta.get("sourceURL") or url, meta.get("title") or ""
 
 
-def additional_hits(items: Any, seen: set[str]) -> list[dict[str, Any]]:
-    """`data.additionalResults` as hits, after the web results and outside the `limit` cap (Firecrawl returns
-    them in addition to it). A result already among the web hits is dropped; one without a URL keeps its text
-    under a placeholder URL, and one without text is passed as its JSON so nothing it returned is lost."""
+def additional_hits(items: Any) -> list[dict[str, Any]]:
+    """`data.additionalResults` as hits, ahead of the web results and outside the `limit` cap (Firecrawl returns
+    them in addition to it). Kept even when a web hit has the same URL (different content); one without a URL keeps
+    its text under a placeholder URL, and one without text is passed as its JSON so nothing it returned is lost."""
     hits = []
     for i, item in enumerate(items if isinstance(items, list) else []):
         if not isinstance(item, dict):
             continue
         url = str(item.get("url") or item.get("link") or "").strip()
-        if url and url in seen:
-            continue
         text = item.get("description") or item.get("snippet") or item.get("content") or item.get("markdown")
         if not text:
             text = json.dumps({k: v for k, v in item.items() if k not in ("url", "link", "title")}, ensure_ascii=False)
         hits.append(hit(url or f"{ADDITIONAL_URL}/{i}", item.get("title"), text, {"source": "additionalResults"}))
-        if url:
-            seen.add(url)
     return hits

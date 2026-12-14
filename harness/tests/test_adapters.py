@@ -91,10 +91,13 @@ def test_firecrawl_sends_enrichment_and_passes_additional_results(monkeypatch):
     assert sent[0].body == {"query": "First Financial Bank CET1 1Q26", "limit": 2, "enrichment": True}
     assert "scrapeOptions" not in sent[0].body
     urls = [h["url"] for h in call.hits]
-    assert urls[:2] == ["https://w0.example/", "https://w1.example/"]          # web capped at limit, first
-    assert urls[2:] == ["https://x.example/", "firecrawl://additional-result/2", "firecrawl://additional-result/3"]
-    assert all(h["metadata"] == {"source": "additionalResults"} for h in call.hits[2:])
-    assert call.hits[3]["snippet"] == "CET1 13.07%" and call.hits[4]["snippet"] == '{"value": 42}'
+    # additional results first, none dropped (the one sharing w0's URL stays), then web capped at limit
+    assert urls[:4] == ["https://w0.example/", "https://x.example/", "firecrawl://additional-result/2",
+                        "firecrawl://additional-result/3"]
+    assert urls[4:] == ["https://w0.example/", "https://w1.example/"]
+    assert all(h["metadata"] == {"source": "additionalResults"} for h in call.hits[:4])
+    assert call.hits[0]["snippet"] == "x" and call.hits[4]["snippet"] == "d0"
+    assert call.hits[2]["snippet"] == "CET1 13.07%" and call.hits[3]["snippet"] == '{"value": 42}'
     assert [h["url"] for h in adapters.search("firecrawl", "q", live=True).hits] == [
         "https://w0.example/", "https://w1.example/", "https://w2.example/"]   # live lookup: same request, no extras
     assert sent[1].body["enrichment"] is True
