@@ -72,3 +72,41 @@ def test_keenable_pro_and_realtime(monkeypatch):
     page = adapters.fetch("keenable_pro", "https://a.example/", objective="o", max_chars=100)
     assert page.page["text"] == "page" and sent[2].params == {"url": "https://a.example/", "max_chars": 100, "live": "false"}
     assert adapters.fetch("keenable_pro", "https://a.example/", objective="o", max_chars=100).status == "error"
+
+
+def test_firecrawl_sends_enrichment_and_passes_additional_results(monkeypatch):
+    """Firecrawl setup agreed on 11 Dec 2026: enrichment on, no scrapeOptions, additionalResults handed to the agent.
+    Dry: the HTTP call is scripted, nothing reaches Firecrawl."""
+    monkeypatch.setenv("FIRECRAWL_API_KEY", "k")
+    web = [{"url": f"https://w{i}.example/", "title": f"W{i}", "description": f"d{i}"} for i in range(3)]
+    extra = [{"url": "https://w0.example/", "title": "dup of a web hit", "description": "x"},
+             {"url": "https://x.example/", "title": "X", "description": "extra"},
+             {"title": "No URL", "content": "CET1 13.07%"},
+             {"title": "Only fields", "value": 42},
+             "not a dict"]
+    sent = _scripted(monkeypatch, [_reply(200, {"success": True, "data": {"web": web, "additionalResults": extra}}),
+                                   _reply(200, {"success": True, "data": {"web": web}})])
+    call = adapters.search("firecrawl", "First Financial Bank CET1 1Q26", max_results=2)
+    assert sent[0].url == "https://api.firecrawl.dev/v2/search"
+    assert sent[0].body == {"query": "First Financial Bank CET1 1Q26", "limit": 2, "enrichment": True}
+    assert "scrapeOptions" not in sent[0].body
+    urls = [h["url"] for h in call.hits]
+    # additional results first, none dropped (the one sharing w0's URL stays), then web capped at limit
+    assert urls[:4] == ["https://w0.example/", "https://x.example/", "firecrawl://additional-result/2",
+                        "firecrawl://additional-result/3"]
+    assert urls[4:] == ["https://w0.example/", "https://w1.example/"]
+    assert all(h["metadata"] == {"source": "additionalResults"} for h in call.hits[:4])
+    assert call.hits[0]["snippet"] == "x" and call.hits[4]["snippet"] == "d0"
+    assert call.hits[2]["snippet"] == "CET1 13.07%" and call.hits[3]["snippet"] == '{"value": 42}'
+    assert [h["url"] for h in adapters.search("firecrawl", "q", live=True).hits] == [
+        "https://w0.example/", "https://w1.example/", "https://w2.example/"]   # live lookup: same request, no extras
+    assert sent[1].body["enrichment"] is True
+
+
+def test_firecrawl_without_enrichment_ignores_additional_results(monkeypatch):
+    monkeypatch.setenv("FIRECRAWL_API_KEY", "k")
+    from harness.adapters.firecrawl import Firecrawl
+    plain = Firecrawl()
+    assert plain.search_request("q", 5).body == {"query": "q", "limit": 5}
+    payload = {"data": {"web": [{"url": "https://a.example/"}], "additionalResults": [{"url": "https://b.example/"}]}}
+    assert [h["url"] for h in plain.parse_hits(payload, 5)] == ["https://a.example/"]
