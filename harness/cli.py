@@ -2,10 +2,14 @@
 
   finsearch vendors                                   list the search APIs and the key each needs
   finsearch run --vendors exa_lite,tavily             historical + multi-hop lookup, 3 repeats, graded
+  finsearch run --vendors no_search,openai_web_search --model gpt-6.3-astra   model baselines
   finsearch run --resume runs/<stamp>                 continue a stopped run
   finsearch run --resume runs/<stamp> --retry-vendor-errors   also re-run answers whose every search failed
   finsearch rejudge runs/<stamp> [--ids a,b]          re-grade failed judge calls (or given questions)
   finsearch summary runs/<stamp>                      rebuild summary.md from results.jsonl
+  finsearch grade runs/<stamp> --grading 2            grade every answer again (3: only where gradings 1 and 2 disagree)
+  finsearch majority runs/<stamp> runs/<stamp>-final  final grade = majority of the gradings
+  finsearch tiers runs/<stamp>-final                  McNemar tiers per task
   finsearch latency --vendors exa_lite,tavily --ids a,b   each vendor on its own, one call in flight -> latency.md
   finsearch live-collect --date 2026-10-07 --vendors exa_lite
   finsearch live-grade runs/live/<stamp> --closes keys/   grade against the answer key
@@ -25,12 +29,14 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from . import adapters, config
+from .agent import BASELINES
 
 
 def _vendor_list(raw: str) -> list[str]:
     keys = [v.strip() for v in raw.split(",") if v.strip()]
     for k in keys:
-        adapters.get(k)
+        if k not in BASELINES:
+            adapters.get(k)
     return keys
 
 
@@ -53,6 +59,7 @@ def cmd_run(args) -> None:
         m = json.loads(manifest.read_text())
         args.data, args.vendors, args.repeats = m["data"], ",".join(m["vendors"]), m["repeats"]
         args.today, args.mode, args.ids = m["today_in_prompt"], m["mode"], ",".join(m["question_ids"])
+        args.model = m.get("model", "")
     tasks = tuple(t for t in args.tasks.split(",") if t)
     questions = load_questions(args.data, tasks)
     if args.ids:
@@ -65,7 +72,8 @@ def cmd_run(args) -> None:
     run(questions, keys, out_dir=out_dir, repeats=args.repeats, mode=args.mode, today=args.today,
         data_label=args.data or f"hf:{config.DATASET_REPO}",
         single_concurrency=args.single_concurrency, multi_concurrency=args.multi_concurrency,
-        retry_vendor_errors=args.retry_vendor_errors, warm=not args.no_warm_up, grade=not args.no_judge)
+        retry_vendor_errors=args.retry_vendor_errors, warm=not args.no_warm_up, grade=not args.no_judge,
+        model=args.model)
 
 
 def cmd_latency(args) -> None:
@@ -108,6 +116,30 @@ def cmd_summary(args) -> None:
     from judge.board_summary import write_summary
 
     print(write_summary(Path(args.run_dir)).read_text())
+
+
+def cmd_grade(args) -> None:
+    from judge.majority import grade_extra
+
+    from .live_filings import TASK as LIVE_FILINGS
+    from .questions import load_live_filings, load_questions
+
+    out_dir = Path(args.run_dir)
+    m = json.loads((out_dir / "manifest.json").read_text())
+    load = load_live_filings if m.get("task") == LIVE_FILINGS else load_questions
+    grade_extra(out_dir, load(args.data or m["data"]), grading=args.grading, concurrency=args.concurrency)
+
+
+def cmd_majority(args) -> None:
+    from judge.majority import finalize
+
+    finalize(Path(args.run_dir), Path(args.out_dir))
+
+
+def cmd_tiers(args) -> None:
+    from judge.tiers import write_tiers
+
+    print(write_tiers(Path(args.run_dir)).read_text())
 
 
 def cmd_live_collect(args) -> None:
@@ -193,6 +225,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--no-warm-up", action="store_true", help="skip the untimed warm-up search per vendor")
     p.add_argument("--no-judge", action="store_true",
                    help="don't grade the answers; rows carry judge_error 'not graded' and `rejudge` grades them later")
+    p.add_argument("--model", default="", choices=["", *config.MODEL_EFFORT],
+                   help="one agent model for every question (the model baselines); default: each class's model")
     p.set_defaults(fn=cmd_run)
 
     p = sub.add_parser("latency", help="latency pass: each vendor on its own, one call in flight, not graded")
@@ -215,6 +249,23 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("summary", help="rebuild a run's summary")
     p.add_argument("run_dir")
     p.set_defaults(fn=cmd_summary)
+
+    p = sub.add_parser("grade", help="grade a run again: grading 2 (every answer) or 3 (the tiebreak)")
+    p.add_argument("run_dir")
+    p.add_argument("--grading", type=int, choices=(2, 3), required=True,
+                   help="2: every answer; 3: only answers where gradings 1 and 2 disagree")
+    p.add_argument("--data", default="", help="default: the dataset recorded in the run's manifest")
+    p.add_argument("--concurrency", type=int, default=16)
+    p.set_defaults(fn=cmd_grade)
+
+    p = sub.add_parser("majority", help="final grades: majority of gradings 1, 2 and 3, in a new run directory")
+    p.add_argument("run_dir")
+    p.add_argument("out_dir", help="new directory for the final run (must not exist)")
+    p.set_defaults(fn=cmd_majority)
+
+    p = sub.add_parser("tiers", help="McNemar tiers per task from a run's results.jsonl -> tiers.json")
+    p.add_argument("run_dir")
+    p.set_defaults(fn=cmd_tiers)
 
     p = sub.add_parser("live-collect", help="live lookup: ask the vendors at set delays after the close")
     p.add_argument("--date", required=True, help="trading day whose close stocks are asked about (YYYY-MM-DD)")

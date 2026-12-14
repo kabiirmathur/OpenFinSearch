@@ -85,3 +85,13 @@ def test_every_search_failed_is_left_out_when_ours_and_wrong_when_the_vendors(ta
     assert cell["accuracy"] == (0.5 if counted_wrong else 1.0)
     assert cell["errors_by_class"] == {k: int(k == cls) for k in ("local", "account", "rate_limit", "vendor")}
     assert s["n_graded"] == (2 if counted_wrong else 1)
+
+
+def test_over_budget_native_search_is_reported(tmp_path):
+    import json
+
+    from judge.board_summary import write_summary
+    rows = [row("a", "openai_web_search", 0, True, over_budget=True), row("b", "openai_web_search", 0, True)]
+    (tmp_path / "results.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    assert compute_summary(rows)["over_budget"] == 1
+    assert "past its search budget on 1 answers" in write_summary(tmp_path).read_text()

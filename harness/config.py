@@ -24,6 +24,9 @@ CLASS_MODELS = {
     "single": (os.environ.get("FINSEARCH_SINGLE_MODEL", "gpt-6-luna"), "high"),
     "multi": (os.environ.get("FINSEARCH_MULTI_MODEL", "gpt-6-luna"), "high"),
 }
+# --model: one agent model for every question, at its effort. The model baselines under the board run GPT-6 Luna (the
+# board's model) and GPT-6.3 Astra; a --model run is priced as that model.
+MODEL_EFFORT = {"gpt-6-luna": "high", "gpt-6.3-astra": "high"}
 BUDGETS = {
     "search": {"single": ("single_s2", 2, 0), "multi": ("multi_s6", 6, 0)},
     "search_fetch": {"single": ("single_s2_f2", 2, 2), "multi": ("multi_s6_f10", 6, 10)},
@@ -42,15 +45,20 @@ PRICES = {
     "gpt-5.6-sol": (4.0, 0.2, 20.0),
     "gpt-5.6-luna": (0.2, 0.02, 1.2),
     "gpt-6-luna": (0.10, 0.01, 0.50),
+    "gpt-6.3-astra": (10.0, 1.0, 50.0),
     JUDGE_MODEL: (4.0, 4.0, 20.0),
     FILINGS_JUDGE_MODEL: (2.0, 2.0, 10.0),
 }
 
 
-def class_setup(mode: str) -> dict[str, dict]:
+def class_setup(mode: str, model: str = "") -> dict[str, dict]:
+    """Each class's budget and model. model (--model, a MODEL_EFFORT key) replaces both classes' model and is priced
+    as itself; without it the classes keep CLASS_MODELS, priced as the reference model."""
+    if model and model not in MODEL_EFFORT:
+        raise ValueError(f"--model must be one of {', '.join(MODEL_EFFORT)}")
     return {cls: {"config": cfg, "searches": s, "fetches": f,
-                  "model": CLASS_MODELS[cls][0], "effort": CLASS_MODELS[cls][1],
-                  "price_model": REFERENCE_MODELS[cls][0]}
+                  "model": model or CLASS_MODELS[cls][0], "effort": MODEL_EFFORT[model] if model else CLASS_MODELS[cls][1],
+                  "price_model": model or REFERENCE_MODELS[cls][0]}
             for cls, (cfg, s, f) in BUDGETS[mode].items()}
 
 

@@ -130,3 +130,39 @@ def test_tool_calls_written_as_text_are_cut_from_the_answer():
                   model="m", effort="high")
     assert r.answer == "Answer: 42\nSources: https://seen.example/a"
     assert model.seen[0]["max_output_tokens"] == 64_000
+
+
+def test_no_search_baseline_has_no_tools():
+    from harness.agent import NO_SEARCH
+    model = ScriptedModel(["Answer: 7\nSources: none"])
+    r = run_agent("q", "What?", client=model, vendor=NO_SEARCH, config="c", max_searches=2, max_fetches=0,
+                  model="m", effort="high", today="2026-10-03")
+    assert r.answer.startswith("Answer: 7") and not r.searches
+    assert model.seen[0]["tools"] == [] and "No search or page tools" in model.seen[0]["input"][0]["content"]
+
+
+def test_openai_web_search_baseline():
+    from harness.agent import (
+        NATIVE_USD_PER_SEARCH,
+        OPENAI_WEB_SEARCH,
+        over_search_budget,
+    )
+    search = lambda q, st="completed": NS(type="web_search_call", status=st, action=NS(
+        type="search", query=q, sources=[NS(url="https://a.example", title="A"), NS(url="x", title="")], url=None))
+    out = [search("q1"), search("calculator: 1+1"), NS(type="web_search_call", status="completed",
+           action=NS(type="open_page", url="https://a.example", query=None, sources=None)), search("q2"), search("q3")]
+    model = ScriptedModel([out])
+    model.turns = [NS(output=out, output_text="Answer: 9\nSources: https://a.example", model="gpt-x",
+                      usage=NS(input_tokens=50, output_tokens=5, output_tokens_details=NS(reasoning_tokens=1),
+                               input_tokens_details=NS(cached_tokens=0)))]
+    model.create = lambda **kw: (model.seen.append(kw), model.turns.pop(0))[1]
+    r = run_agent("q", "What?", client=model, vendor=OPENAI_WEB_SEARCH, config="c", max_searches=2, max_fetches=0,
+                  model="m", effort="high")
+    kw = model.seen[0]
+    assert kw["tools"] == [{"type": "web_search"}] and kw["max_tool_calls"] == 2 and kw["parallel_tool_calls"] is False
+    assert [s.query for s in r.searches] == ["q1", "calculator: 1+1", "q2", "q3"]
+    assert r.searches[0].hits == [{"url": "https://a.example", "title": "A", "snippet": ""}]
+    assert any("open_page" in n for n in r.notes) and r.answer.startswith("Answer: 9")
+    row = r.to_dict()
+    assert row["vendor_cost_usd"] == round(4 * NATIVE_USD_PER_SEARCH, 6)
+    assert over_search_budget(row)            # 3 web searches on a budget of 2; the calculator call doesn't count

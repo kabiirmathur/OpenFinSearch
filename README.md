@@ -21,6 +21,10 @@ The benchmark evaluates search APIs across four financial task types:
 
 For historical and multi-hop tasks, the agent receives only the question, date, and search snippets (url, title, snippet, and publication date when the tool returns one) with page fetching disabled (`--mode search`). `judge/answer_judge.py` grades each answer against ground truth within its tolerance, and `judge/board_summary.py` computes accuracy, repeat variance, and cost.
 
+The board grades every answer twice and settles disagreements with a third grading; the final grade is the majority (`judge/majority.py`). Tools are then grouped into tiers per task by an exact McNemar test against the tier leader, Holm-adjusted (`judge/tiers.py`).
+
+Under the board, two model baselines show what a search API adds: the same agent with no search (`no_search`), and with OpenAI's own web search in place of a search API (`openai_web_search`).
+
 ## Tools evaluated
 
 12 search tools (17 setups) configured in [`tools/`](tools/README.md):
@@ -39,9 +43,9 @@ See [`data/README.md`](data/README.md) for the exact `.jsonl` file names and fie
 ## Repository structure
 
 - [`data/`](data/README.md): Dataset layout, Hugging Face location, and file schemas (no question files committed).
-- [`harness/`](harness/README.md): `finsearch` CLI (`vendors`, `run`, `rejudge`, `summary`, `live-collect`, `live-grade`, `live-filings`), agent loop, and search adapters.
+- [`harness/`](harness/README.md): `finsearch` CLI (`vendors`, `run`, `rejudge`, `summary`, `grade`, `majority`, `tiers`, `latency`, `live-collect`, `live-grade`, `live-filings`), agent loop, model baselines, and search adapters.
 - [`tools/`](tools/README.md): One `<tool>.yaml` config per search tool (12 tools, 17 setups).
-- [`judge/`](judge/README.md): Answer judge, prompt, and board summary calculations.
+- [`judge/`](judge/README.md): Answer judge, prompt, majority grading, tiers, and board summary calculations.
 - [`benchmark.yaml`](benchmark.yaml): Benchmark contract, scope, and refresh cadence.
 - [`AGENTS.md`](AGENTS.md): Entry guide for coding agents.
 
@@ -60,6 +64,21 @@ To run against live APIs, copy `.env.example` to `.env`, add your keys, and insp
 cp .env.example .env
 .venv/bin/finsearch --help
 ```
+
+The board's steps, end to end:
+
+```sh
+finsearch run --vendors exa_lite,tavily                     # answers, graded once
+finsearch grade runs/<stamp> --grading 2                    # every answer graded again
+finsearch grade runs/<stamp> --grading 3                    # tiebreak: answers the first two gradings disagree on
+finsearch majority runs/<stamp> runs/<stamp>-final          # final grade = majority
+finsearch tiers runs/<stamp>-final                          # tiers per task -> tiers.json
+
+finsearch run --vendors no_search                           # model baseline: GPT-6 Luna, no search
+finsearch run --vendors no_search,openai_web_search --model gpt-6.3-astra   # GPT-6.3 Astra, no search and native search
+```
+
+`openai_web_search` needs the OpenAI API itself (`OPENAI_API_KEY` on api.openai.com).
 
 ## Adding or updating a tool
 

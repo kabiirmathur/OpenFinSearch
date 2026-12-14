@@ -21,13 +21,14 @@ from judge.board_summary import read_rows, write_summary
 
 from . import adapters, config
 from . import agent as agent_mod
-from .agent import run_agent
+from .agent import BASELINES, over_search_budget, run_agent
 from .model_client import agent_client
 
 
 def check_env(vendor_keys: list[str], grade: bool = True) -> None:
     judge_keys = ["ANTHROPIC_API_KEY"] if grade and needs_api_key() else []
-    missing = [k for k in ["OPENAI_API_KEY", *judge_keys, *adapters.required_env(vendor_keys)]
+    apis = [v for v in vendor_keys if v not in BASELINES]   # the model baselines need only the model's key
+    missing = [k for k in ["OPENAI_API_KEY", *judge_keys, *adapters.required_env(apis)]
                if not os.environ.get(k, "").strip()]
     if missing:
         raise SystemExit(f"missing environment variables: {', '.join(missing)} (see .env.example)")
@@ -37,6 +38,8 @@ def warm_up(vendor_keys: list[str]) -> None:
     """One untimed search per vendor before a run, so each host's connection is open before the first timed call.
     Failures are printed, not raised: timed calls leave connection setup out either way."""
     for v in vendor_keys:
+        if v in BASELINES:
+            continue
         call = adapters.search(v, config.WARM_UP_QUERY, max_results=1)
         if call.status != "ok":
             print(f"warm-up {v}: {call.error or call.status}"[:300])
@@ -60,21 +63,23 @@ def done_runs(out_dir: Path, retry_vendor_errors: bool = False) -> set[tuple[str
 
 def run(questions: list[dict], vendor_keys: list[str], *, out_dir: Path, repeats: int, mode: str, today: str,
         data_label: str, single_concurrency: int = 64, multi_concurrency: int = 32,
-        retry_vendor_errors: bool = False, warm: bool = True, grade: bool = True) -> Path:
-    """grade=False (latency runs) skips the judge: rows carry judge_error 'not graded' and `rejudge` grades them later."""
-    setup = config.class_setup(mode)
+        retry_vendor_errors: bool = False, warm: bool = True, grade: bool = True, model: str = "") -> Path:
+    """grade=False (latency runs) skips the judge: rows carry judge_error 'not graded' and `rejudge` grades them later.
+    model: one agent model for every question (config.MODEL_EFFORT), as the model baselines run."""
+    setup = config.class_setup(mode, model)
     manifest_path = out_dir / "manifest.json"
     out_dir.mkdir(parents=True, exist_ok=True)
     results_path = out_dir / "results.jsonl"
     done = done_runs(out_dir, retry_vendor_errors)
 
     # In search_fetch mode a vendor without a native fetch can't do multi-hop on equal terms: single only.
-    no_fetch = {v for v in vendor_keys if not adapters.get(v).native_fetch} if mode == "search_fetch" else set()
+    no_fetch = ({v for v in vendor_keys if v not in BASELINES and not adapters.get(v).native_fetch}
+                if mode == "search_fetch" else set())
     jobs = [(q, v, rep) for rep in range(repeats) for q in questions for v in vendor_keys
             if (q["id"], v, rep) not in done and not (q["search"] == "multi" and v in no_fetch)]
     if not manifest_path.exists():
         manifest_path.write_text(json.dumps({
-            "data": data_label, "vendors": vendor_keys, "repeats": repeats, "today_in_prompt": today, "mode": mode,
+            "data": data_label, "vendors": vendor_keys, "repeats": repeats, "today_in_prompt": today, "mode": mode, "model": model,
             "class_setup": setup, "judge": JUDGE_MODEL, "judge_effort": JUDGE_EFFORT,
             "prices_usd_per_m": config.PRICES, "question_ids": [q["id"] for q in questions],
             "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -101,6 +106,7 @@ def run(questions: list[dict], vendor_keys: list[str], *, out_dir: Path, repeats
         row.update({"repeat": rep, "reasoning_effort": s["effort"], "search_class": q["search"], "task": q["task"],
                     "area": q.get("area", ""), "question": q["question"], "reference_answer": q["answer"],
                     "tolerance": q.get("tolerance", "")})
+        row["over_budget"] = over_search_budget(row)   # native search past its budget: recorded, graded as is
         try:
             if not grade:
                 raise RuntimeError("not graded (--no-judge)")
