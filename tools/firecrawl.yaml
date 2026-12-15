@@ -5,5 +5,6 @@ setups:
     options:
       enrichment: true   # send enrichment: true and pass data.additionalResults to the agent (Firecrawl, 11 Dec 2026)
     pricing:
-      list_usd: 0.00166    # 2 credits per search at $0.00083 per credit (Firecrawl, 15 Dec 2026)
+      # Standard plan: $83 a month for 100,000 credits, so $0.00083 per credit (Firecrawl, 15 Dec 2026).
+      list_usd: 0.00166    # 2 credits per search with enrichment
       fetch_usd: 0.00083   # 1 credit per scrape
