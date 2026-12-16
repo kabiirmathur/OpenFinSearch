@@ -41,11 +41,12 @@ DEFAULT_TODAY = date.today().isoformat()
 DEFAULT_REPEATS = 3
 
 # USD per million tokens: (uncached input, cached input, output). Used for the cost columns only.
+# GPT-6.3 Astra: OpenAI Standard, up to 272K input tokens (developers.openai.com/api/docs/models/gpt-6.3-astra).
 PRICES = {
     "gpt-5.6-sol": (4.0, 0.2, 20.0),
     "gpt-5.6-luna": (0.2, 0.02, 1.2),
     "gpt-6-luna": (0.10, 0.01, 0.50),
-    "gpt-6.3-astra": (10.0, 1.0, 50.0),
+    "gpt-6.3-astra": (8.0, 0.40, 40.0),
     JUDGE_MODEL: (4.0, 4.0, 20.0),
     FILINGS_JUDGE_MODEL: (2.0, 2.0, 10.0),
 }
